@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this code or its findings, please cite the paper."
+title: "pokertell: broadcast poker video to decision-level behavioral data"
+type: software
+authors:
+  - family-names: Choi
+    given-names: Minwoo
+    affiliation: University of Virginia
+repository-code: "https://github.com/minuuva/compvis-in-poker"
+license: MIT
+version: 1.0.0
+date-released: 2026-12-04
+keywords:
+  - nonverbal behavior
+  - poker
+  - computer vision
+  - preregistration
+  - negative results
+preferred-citation:
+  type: article
+  title: "Poker Tells Do Not Transfer Across Sessions: A Preregistered Test of MediaPipe and DINOv2 Features on Broadcast Video"
+  authors:
+    - family-names: Choi
+      given-names: Minwoo
+      affiliation: University of Virginia
+  year: 2026
+  notes: "Zenodo preprint."

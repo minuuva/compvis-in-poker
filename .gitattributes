@@ -1,0 +1,3 @@
+# Broadcast-derived media stay out of source archives (GitHub release zips,
+# git archive, and any Zenodo software deposit built from them).
+media/ export-ignore

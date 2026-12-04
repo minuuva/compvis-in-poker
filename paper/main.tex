@@ -1,0 +1,857 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\ttdefault}{cmtt}
+\input{numbers}
+
+\title{Poker Tells Do Not Transfer Across Sessions: A Preregistered Test of MediaPipe and DINOv2 Features on Broadcast Video}
+
+\author{\IEEEauthorblockN{Minwoo Choi}
+\IEEEauthorblockA{School of Data Science\\
+University of Virginia\\
+Charlottesville, VA\\
+qce2dp@virginia.edu}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A 2026 World Series of Poker broadcast overlaid an ``AI bluff detector,''
+popularizing the claim that nonverbal behavior reveals hand strength on
+camera. We test that claim on $\NTotHours$ hours of public cash-game
+footage with exposed hole cards ($\NTotDecisions$ decisions, eight
+sessions), using OCR game state, Monte Carlo equity labels, MediaPipe face
+and pose features, and a frozen DINOv2 probe. A preregistered test
+failed: face and pose features change out-of-session AUC by $\NPrimDelta$
+(95\% CI $\NPrimCI$, $n=\NPrimN$) relative to betting action alone, and a
+preregistered DINOv2 probe adds nothing ($\NDinoDelta$, CI $\NDinoCI$). An
+identity-contamination artifact, in which a lookalike neighbor's face was
+silently credited to the tracked player, had manufactured an apparently
+resolvable effect ($\NArcBDelta$, CI $\NArcBCI$) that vanished once
+reference enrollment was verified. We also audit our own
+evaluation. Because pooling cross-validated predictions across sessions
+with different base rates moves chance away from 0.5, we test every claim
+against a permutation null. Recalibrated, the within-session signal that our earlier preprint reported as
+resolved is weak: it exceeds calibrated chance on the preregistered fold
+assignment ($p\NWEightPTwo$) but not averaged over assignments
+($p\NWSeedPTwo$) or when only decisions from the same session are compared
+($p\NWEightSPTwo$). An exploratory round 1 finding that transfer is
+inverted ($p\NBehOnePTwo$) is not confirmed on eight sessions
+($p\NBehEightPTwo$). Decision timing adds at most $\NTimeWHi$ AUC. Identity
+hygiene and calibrated chance, not feature engineering, are the binding
+risks for behavioral video datasets.
+\end{abstract}
+
+\begin{IEEEkeywords}
+nonverbal behavior, poker, deception detection, person re-identification,
+preregistration, cross-validation, broadcast video analysis, negative results
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Poker folklore holds that players leak the strength of their hands through
+nonverbal ``tells.'' In 2026 the idea reached television: a model built
+from broadcast OCR and behavioral measurements such as blink rate, smile
+symmetry, and chip-push speed was prototyped on one high-volume player of
+a public cash-game stream \cite{geel2026hacked} and then applied, player by
+player, to the World Series of Poker Main Event coverage
+\cite{feldman2026sportico}, \cite{dowsett2026wired}. The scientific
+evidence is thinner than the television presence suggests. Human
+deception judgments are barely above chance \cite{bond2006accuracy},
+behavioral cues to deception are weak \cite{depaulo2003cues} and their
+published effect sizes are likely inflated \cite{luke2019pinocchio}. The
+best controlled poker result finds that observers judge professionals'
+hand quality above chance from arm movements, at modest effect sizes,
+while face-only judgments are at or below chance \cite{slepian2013quality}.
+Automated deception detectors reach accuracies in the sixties within a
+domain and fall toward chance across domains \cite{guo2023dolos},
+\cite{guo2024crossdomain}.
+
+We ask the broadcast question directly: does automatically extracted
+nonverbal behavior improve prediction of hand strength over the betting
+action alone, evaluated on sessions the model has not seen, on public
+footage? This paper contributes five things.
+
+\textbf{(1) A reproducible pipeline} from raw broadcast video to a labeled
+decision-level dataset: OCR of the broadcast graphics, a state machine
+that reassembles hands and decision windows, Monte Carlo equity labels
+from the exposed hole cards, and per-decision face, pose, and learned
+features with per-player normalization and bet-size leakage controls
+(Figure~\ref{fig:demo}).
+
+\textbf{(2) An identity-contamination case study} (Section
+\ref{sec:artifact}). Three small engineering gaps let a lookalike
+neighbor's face be measured as the tracked player's. The artifact produced
+an apparently resolvable behavioral effect that grew under partial
+cleaning and vanished under full cleaning. We distill the fix into a
+verification protocol.
+
+\textbf{(3) A preregistered test that failed} (Section
+\ref{sec:prereg}). With the hypothesis and analysis frozen before new
+footage was downloaded, face and pose features changed out-of-session AUC
+by $\NPrimDelta$ (CI $\NPrimCI$).
+
+\textbf{(4) No positive transfer under any variant} (Sections
+\ref{sec:inversion} to \ref{sec:dino}). No penalty, feature set,
+normalization, or learned representation turns the out-of-session delta
+positive. An exploratory round 1 observation, that behavior-only models
+rank held-out sessions below chance, is not confirmed by the preregistered
+rerun on eight sessions.
+
+\textbf{(5) An audit of our own evaluation} (Sections \ref{sec:chance} and
+\ref{sec:within}). Pooled cross-validated AUC carries a chance level that
+is not 0.5 when sessions differ in base rate: a model with no features
+scores $\NBehOneIntercept$ under leave-one-session-out pooling and
+$\NInterceptWithin$ under per-session cross-validation pooled across
+sessions. Recalibrating against permutation nulls weakens the
+within-session result that our earlier preprint on these data
+\cite{choi2026v1} reported as resolved and corrects several of its
+secondary claims. This paper supersedes that preprint; Appendix
+\ref{sec:changes} lists every difference.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/demo_frame.jpg}
+\caption{One annotated frame from the released demo renderer (October
+2025 session, hand 120, river decision). Green box: identity-gated face
+attribution with its re-identification score. Colored contours are
+MediaPipe face landmarks (brows, eyelids, lips); the magenta ray is the
+gaze vector, the yellow arrow the head direction, and the yellow trace
+the One-Euro-filtered acting-wrist path that feeds the kinematic
+features; the tag beside the box is a live event detector (brow
+furrowed). Top right: the held-out six-class strength distribution, the
+\texttt{is\_bluff} probability with and without behavioral features,
+and live per-window readouts standardized against the player's own
+baseline. Bottom center: hand identifier, street, pot, actor, and
+decision clock from the OCR game state. The gold player panels and pot
+graphics are part of the source broadcast. In this session the primary
+player wore no eyewear, so eyelid and gaze tracking are unoccluded.}
+\label{fig:demo}
+\end{figure*}
+
+\section{Related Work}
+
+\textbf{Poker AI plays cards, not people.} Superhuman poker agents reached
+and surpassed top human play from game state and betting action alone
+\cite{brown2018superhuman}, \cite{brown2019superhuman}. No behavioral
+channel appears in that line of work.
+
+\textbf{Behavioral cues to poker hand strength.} Slepian et
+al.\ \cite{slepian2013quality} showed that observers rate hand quality
+above chance from short clips of arm motion, while face-only clips were
+directionally below chance; this motivates our smoothness features and
+the expectation that any true effect is small. Automated work is sparse.
+Vinkemeier et al.\ \cite{vinkemeier2018folds} predicted folds from facial
+action units in laboratory poker played over a computer link. Feinland et
+al.\ \cite{feinland2022poker} built a facial bluff dataset from 48 minutes
+of televised tournament footage with manually assigned labels and reported
+regression error without a betting-action baseline. Neither reads game
+state automatically, tests increment over betting action, or holds out
+sessions. The broadcast tool that motivates this study was described only
+in the press \cite{geel2026hacked}, \cite{feldman2026sportico},
+\cite{dowsett2026wired}. In a later informal report its developer
+describes session-held-out tests on a single livestream player in which
+face and body features ``added nothing measurable'' and a frame audit
+found that the tracker sometimes followed another player's face
+\cite{geel2026report}. That account reports no estimates or intervals;
+it is consistent with findings (2) and (3) above.
+
+\textbf{Deception detection and dataset shift.} Benchmarks report
+within-domain accuracy around 60 to 67 percent and severe degradation
+across domains \cite{guo2023dolos}; in a six-dataset cross-domain
+benchmark, a DINOv2 face encoder with only its last block fine-tuned
+averages 54.5 percent \cite{guo2024crossdomain}, an analogue of our
+learned-representation null. Shortcut cues such as speaker sex can match published deception
+results \cite{mambreyan2022bias}, and leakage between training and test
+data is a recurring cause of irreproducible ML findings
+\cite{kapoor2023leakage}. Cross-session failure is dataset shift
+\cite{quinonero2009dataset}; in affective computing, physiological
+features of different emotions on the same day cluster more tightly than
+the same emotion on different days \cite{picard2001toward}. Our setting
+sharpens this to shift across nights within one venue, one broadcast
+package, and one player.
+
+\textbf{Person identification hygiene.} Face verification
+\cite{deng2019arcface} and re-identification \cite{zheng2016person} under
+compression, occlusion, and pose variation are well studied; lookalike
+pairs sharply raise false-match rates \cite{rathgeb2021doppelgangers}, and
+deciding whether a face belongs to an enrolled identity at all is the
+open-set problem \cite{scheirer2013open}. Multi-party emotion recognition
+treats other people's faces in a speaker's track as noise to be filtered
+\cite{zheng2023facialmmt}, and random attribution noise tends to attenuate
+behavioral estimates \cite{hung2011dominance}. Label errors destabilize
+benchmark conclusions \cite{northcutt2021pervasive}. Our artifact is the
+feature-side, systematic case: misattribution to a neighbor whose visibility
+covaries with decision context inflates an effect rather than attenuating
+it.
+
+\textbf{Evaluation methodology.} We use preregistration
+\cite{nosek2018preregistration} and hand-grouped bootstrap intervals
+\cite{efron1993bootstrap}. Merging cross-validated scores from different
+folds into one ROC curve penalizes or rewards fold-specific calibration
+\cite{forman2010apples}; class-balance shifts between training and test
+folds bias low-signal AUC below 0.5 \cite{parker2007stratification}; and
+pooling strata that differ in base rate makes a pooled ROC curve overly
+optimistic, which a stratum-adjusted AUC corrects
+\cite{janes2009covariates}. Permutation tests calibrate classifier
+performance against the identical procedure on shuffled labels
+\cite{ojala2010permutation}, \cite{phipson2010permutation}. Trajectory
+smoothness metrics follow \cite{balasubramanian2015analysis},
+\cite{hogan2009sensitivity}; keypoint trajectories are One-Euro filtered
+\cite{casiez2012one}; face and pose streams come from MediaPipe
+\cite{lugaresi2019mediapipe}; OCR uses PP-OCR \cite{du2020ppocr}.
+
+\section{Data and Pipeline}
+\label{sec:pipeline}
+
+\textbf{Footage.} Eight complete Hustler Casino Live cash-game sessions
+(October 2025 to July 2026, $\NTotHours$ hours) featuring one high-volume
+player in all eight sessions and a second player in one. Round 1 used four
+of them (February, April, and July (a) and (b) 2026); the October,
+December, March, and July (c) sessions were added under the round 2
+preregistration. The stream exposes hole cards in its graphics, providing
+ground truth without any inference from behavior.
+
+\textbf{Game state.} Region-cropped OCR reads the pot, stakes, board, and
+per-player panels (name, stack, action text, amount to call) once per
+second with the PP-OCRv6 tiny models \cite{du2020ppocr}. Card sprites are
+template-matched with a saturation-gated segmentation; the sprite set is
+closed and rendered deterministically, so template matching is exact and
+inspectable. A state machine folds snapshots into hands and decision
+windows: a window opens when a player's panel shows an amount to call and
+closes at their action flip. Cutaway gaps are re-merged when positions and
+hole cards agree, and a preroll filter drops inset replays of older
+sessions. Table~\ref{tab:data} summarizes the result.
+
+\textbf{Labels.} Equity is computed by Monte Carlo simulation against a
+random opponent hand (\texttt{treys}, deterministic seeds) and binned into
+six strength classes; \texttt{is\_weak} marks decisions with equity below
+0.45 and \texttt{is\_bluff} marks aggressive such decisions. Equity versus
+a random hand ignores opponents' actual ranges; we accept the
+simplification because it is computed identically across sessions and
+cannot introduce session-specific label bias.
+
+\textbf{Behavioral features.} For each decision window of a mapped player,
+frames are searched for the player's face (Section~\ref{sec:identity}).
+Accepted frames contribute MediaPipe Face Landmarker blendshape series
+\cite{lugaresi2019mediapipe}: blink rate, smile asymmetry and mean, gaze
+dispersion, and brow activity. A pose crop that follows the accepted face
+contributes posture and wrist kinematics: lean variability, head motion,
+normalized wrist peak speed, spectral arc length, and negative log
+dimensionless jerk, which is amplitude-invariant and therefore cannot
+encode bet size. Six event detectors (downward-gaze rate, hand near face,
+freeze fraction and longest freeze, chip-shuffle periodicity, forward
+lean) are rates, fractions, ratios, or shoulder-width geometry and passed
+the same leakage review; the preregistration excluded them from the
+primary test. All behavioral features are z-scored per player. Coverage is
+low and set by the broadcast director: the primary player's face passes
+identity gating in $\NFaceCovMin$ to $\NFaceCovMax$ percent of window
+frames depending on session. A decision is \emph{covered} when at least
+half of its window frames pass identity gating (face) or pose tracking;
+$\NRoneN$ labeled decisions are covered in round 1 and $\NRtwoN$ across
+all eight sessions, $\NPrimaryShare$\% of them by the primary player. The
+covered \texttt{is\_weak} base rate ranges from $\NBaseRateMin$ to
+$\NBaseRateMax$ percent across sessions, and sessions contribute between
+$\NPosMin$ and $\NPosMax$ positive decisions, facts that matter for
+Section~\ref{sec:chance}.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\caption{Dataset summary. Covered decisions (face or pose coverage at
+least 0.5, labeled) enter the ablations; Pos.\ counts covered
+\texttt{is\_weak} positives. Round 1 comprises Feb, Apr, Jul (a), and
+Jul (b) 2026. Total hours sum unrounded session durations.}
+\label{tab:data}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Session & Hours & Snapshots & Hands & Decisions & Labeled & Covered & Pos. \\
+\midrule
+\NDatasetRows
+\midrule
+\NDatasetTotal
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Identity Attribution}
+\label{sec:identity}
+
+Attributing faces on a multi-person broadcast requires deciding, per
+frame, whether a detected face is the tracked player. Our initial design
+used an open-set rule: accept the first face whose equalized grayscale
+patch correlates at least $0.55$ with any enrolled reference patch of the
+player, a threshold chosen from a measured same-player/cross-player
+separation of $0.74$ versus $0.25$. We match patches rather than a deep
+face embedding such as ArcFace \cite{deng2019arcface} so that every
+acceptance is a comparison against a reference a human has verified; a
+stronger embedding would widen the margin but faces the same open-set
+decisions. Section~\ref{sec:artifact} documents how three gaps in the
+initial design manufactured a spurious finding. The corrected protocol is:
+(i) enroll references deterministically, one detector instance per
+reference frame; (ii) bound enrollment by position and refuse
+specifications whose intended face is not found; (iii) verify every
+enrolled patch by eye; (iv) sweep each session for faces that score above
+threshold against the references and register every non-target such face
+as a distractor; (v) attribute a face only if it clears the threshold and
+beats every distractor score by a margin, best candidate wins; (vi) treat
+staff and commentators as candidate distractors too (one of ours scored
+$0.60$).
+
+\section{Models and Evaluation}
+\label{sec:models}
+
+\textbf{Analysis models.} The corpus is large in hours but small in
+supervised examples: hundreds of covered decisions. All primary tests use
+logistic regression (scikit-learn \cite{pedregosa2011scikit}, $C=1$) on
+standardized, median-imputed features, and ridge regression for
+continuous equity. A linear probe is the standard instrument for asking
+whether a representation carries signal, and at $n=\NRoneN$ to $\NRtwoN$
+anything more flexible would mostly measure its own variance. Readable
+coefficients also make the per-session sign analysis possible.
+
+\textbf{Learned representation.} Round 2 tests whether hand-crafted
+summaries are the bottleneck by replacing them with frozen DINOv2 ViT-S/14
+embeddings \cite{oquab2024dinov2}. Identity-gated face crops and their pose
+crops are embedded per frame, pooled to the per-window mean and standard
+deviation (1{,}536 dimensions), and reduced by PCA to 32 components fit on
+training folds only. Freezing keeps the probe protocol identical to the
+hand-crafted arm and avoids fitting tens of millions of parameters to
+hundreds of examples.
+
+\textbf{Evaluation schemes.} \emph{Cross-session} (leave-one-session-out,
+LOSO): models train on all other sessions and predict the held-out one.
+\emph{Within-session}: 5-fold cross-validation grouped by hand inside each
+session. The betting baseline uses position, sizing ratios, pot odds,
+street, prior raises, stack-to-pot ratio, and players in hand; behavioral
+deltas are measured against it. Intervals are hand-grouped bootstrap 95\%
+CIs (2{,}000 resamples) over the out-of-fold predictions, resampling hands
+so that correlated decisions within a hand never narrow an interval.
+
+\subsection{Calibrated Chance}
+\label{sec:chance}
+
+The earlier preprint scored both schemes by \emph{pooled} AUC: one ROC curve over
+predictions concatenated across folds. Pooled AUC ranks decisions from
+different fitted models against each other, so each model's intercept
+enters the ranking \cite{forman2010apples}. Two mechanisms follow, with
+opposite signs. Under LOSO, a held-out session with a high base rate is
+predicted by a model trained on sessions with a lower one, so its scores
+are shifted down exactly where positives are frequent; pooled AUC is
+biased below 0.5 \cite{parker2007stratification}. Under per-session
+cross-validation, each session's scores sit near that session's own base
+rate, so pooling sessions with different base rates rewards between-session
+differences and biases AUC above 0.5 \cite{janes2009covariates}. The
+effect is not small here. A model with no features at all scores
+$\NBehOneIntercept$ under round 1 LOSO pooling and $\NInterceptWithin$
+under within-session pooling across the eight sessions.
+
+We therefore report two metrics and calibrate both. The
+\emph{session-stratified} AUC counts only positive-negative pairs from the
+same session (equivalently, per-session AUCs weighted by their pair
+counts), which removes the cross-session part of the artifact. Chance is
+then estimated, not assumed: each statistic is compared with its
+\emph{permutation null}, the distribution of the same statistic when the
+full pipeline is rerun on labels shuffled among same-size hands within
+each session \cite{ojala2010permutation}. The shuffle preserves every
+session's base rate and every hand's label pattern and breaks only the
+pairing of labels with behavior. P-values are two-sided, matching the
+``either direction'' criterion of the second preregistration, and use the
+add-one estimator \cite{phipson2010permutation}; draws number
+$\NBehOneNPerm$ for behavior-only LOSO statistics, $\NWEightNPerm$ and
+$\NWSeedNPerm$ for the within-session statistics, $\NDinoProbeNPerm$ for
+the DINOv2 probe, and 2{,}000 for the sign and interaction tests. These
+nulls are conditional on the observed sessions: they calibrate chance
+within this sample and do not add session-level uncertainty. Pooled
+ranking also scores calibration across folds, so where both metrics agree
+we report the pooled number for continuity with the earlier preprint.
+
+\section{Results}
+
+\subsection{The Identity-Contamination Artifact}
+\label{sec:artifact}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/artifact_arc.pdf}
+\caption{An apparent behavioral effect tracks attribution pollution, not
+behavior. $\Delta$AUC of face and pose features over the betting baseline
+for \texttt{is\_weak} with hand-grouped bootstrap 95\% CIs; filled
+circles are pooled (the earlier preprint's metric), hollow diamonds session-stratified.
+The first three estimates are cross-session over the two development
+sessions under progressively stricter identity hygiene, recomputed from
+the archived behavior tables of each stage; the fourth is the
+preregistered four-session test.}
+\label{fig:arc}
+\end{figure}
+
+Three gaps in the initial identity design turned face attribution into a
+contamination channel.
+
+\textbf{Gap 1: lookalikes above threshold.} A neighboring player
+correlated $0.66$ with the tracked player's references. Whenever the
+tracked player's face dipped out of detectability (chin on hand, looking
+down), the neighbor was accepted in his place. In one session, 82 of 193
+windows contained some wrong-person frames; one window was entirely the
+neighbor.
+
+\textbf{Gap 2: nondeterministic enrollment.} Reference patches were
+enrolled by seeking to hand-verified timestamps and taking the detected
+face nearest a specified position. Detection under a warm video-mode
+tracker is stateful, so re-runs enrolled different faces from the same
+specification.
+
+\textbf{Gap 3: unbounded nearest-position matching.} When the intended
+player went undetected at a reference timestamp, the nearest detected face
+was enrolled with no distance bound. In two of four sessions this placed a
+neighbor's face inside the player's positive reference library, which also
+neutralized the distractor defense added after Gap 1: the enrolled
+lookalike outscored his own distractor reference.
+
+Figure~\ref{fig:arc} shows the consequence. With no identity checks the
+apparent effect was $\NArcADelta$ $\NArcACI$ ($n=\NArcAN$). After
+registering the known lookalike as a distractor, but with a wrong face
+still enrolled as a positive reference, it strengthened to $\NArcBDelta$
+$\NArcBCI$, nominally resolvable. With enrollment made deterministic,
+position-bounded (a face must lie within 110 px of its specification), and
+visually verified, it collapsed to $\NArcCDelta$ $\NArcCCI$. The mechanism
+is mundane: another person's face, measured during the tracked player's
+decisions, covaries with decision context (cameras cut to neighbors during
+long tanks) in ways that imitate a tell. The session-stratified metric
+traces the same arc at smaller amplitude ($\NArcASDelta$, $\NArcBSDelta$,
+$\NArcCSDelta$), and its peak interval $\NArcBSCI$ no longer excludes
+zero: part of the nominally resolvable peak was the cross-session pooling
+of Section~\ref{sec:chance}, a second artifact stacked on the first.
+
+\subsection{Preregistered Replication}
+\label{sec:prereg}
+
+Before downloading any new footage we froze, in a committed
+preregistration: the hypothesis (face and pose features improve pooled
+LOSO AUC for \texttt{is\_weak}), the registered estimate ($+0.096$), the
+pipeline settings, the seat-mapping discipline for new sessions
+(commit-moment identification and a distractor audit before any model
+output), the pass criterion (pooled CI excluding zero on the positive
+side), and a prohibition on post-hoc adjustment. One candidate session was
+excluded before extraction because it used a different graphics package,
+and the substitution was logged. Two facts qualify the word
+``replication.'' First, the enrollment fix for Gaps 2 and 3 was committed
+eleven minutes after the preregistration and applied to all four sessions
+before any new-session model output, as the preregistration's result
+section records; by the time the test ran, that fix had already reduced
+the development-session estimate to about $+0.01$, so the test confirmed
+that collapse on held-out data rather than testing a still-live $+0.096$.
+Second, two of the four pooled sessions are the development sessions
+($\NPrimDevN$ of $\NPrimN$ decisions); the two new sessions contribute
+$\NPrimNewN$. The pooled four-session test returned
+\[
+\Delta\mathrm{AUC} = \NPrimDelta,\quad 95\%\ \mathrm{CI}\ \NPrimCI,
+\quad n = \NPrimN .
+\]
+The interval excludes the registered $+0.096$ and every non-negative delta:
+added behavioral features reduce out-of-session performance on these
+decisions. The conclusion does not depend on the metric or the score. The
+session-stratified delta is $\NPrimSDelta$ $\NPrimSCI$; the delta is
+negative in all $\NPrimSessNeg$ held-out sessions, including both new
+ones; and log loss worsens by $\NPrimLL$ $\NPrimLLCI$ nats per decision.
+With sessions as the unit, evidence is thin: the mean per-session delta is
+$\NPrimSessMean$ with a $t$-interval of $\NPrimSessCI$, and four of four
+negative signs has a two-sided sign-test $p$ of $\NPrimSignP$. The betting baseline
+itself scores AUC $\NPrimBase$ out of session on these decisions. The earlier
+preprint also reported power against the registered estimate computed from the
+observed standard error; we drop it, since observed power adds nothing to
+the interval \cite{hoenig2001abuse}.
+
+\subsection{Behavior-Only Transfer}
+\label{sec:inversion}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/chance_bands.pdf}
+\caption{Chance is not 0.5. Each statistic (dot; behavior-only model or
+DINOv2 probe) against the central 95\% of its permutation null (gray band;
+tick = null mean), for pooled AUC (left) and session-stratified AUC
+(right). Red: two-sided permutation $p<0.05$. Null means depart from 0.5
+in both directions, depending on the scheme and the metric.}
+\label{fig:chance}
+\end{figure*}
+
+A behavior-only model (the ten face and pose features) trained on three
+round 1 sessions and tested on the fourth scores pooled AUC $\NBehOneAuc$
+(CI $\NBehOneAucCI$). This exploratory result, first noticed after the
+preregistered test, is not merely the pooling artifact. Its permutation
+null has mean $\NBehOneNullMean$, not 0.5, and the observed value lies in
+its lower tail ($p\NBehOnePTwo$). Scored within sessions only, the model
+is below 0.5 in every held-out session (per-session AUC $\NBehOneMin$ to
+$\NBehOneMax$; session-stratified $\NBehOneSAuc$, CI $\NBehOneSAucCI$,
+null mean $\NBehOneSNullMean$, $p\NBehOneSPTwo$). In round 1, then,
+associations learned on three nights reversed on the fourth.
+
+The second preregistration named the rerun of this analysis on all eight
+sessions as a secondary test, and it does not confirm the inversion:
+pooled $\NBehEightAuc$ (CI $\NBehEightAucCI$, null mean
+$\NBehEightNullMean$, $p\NBehEightPTwo$), stratified $\NBehEightSAuc$
+($p\NBehEightSPTwo$), with $\NBehEightBelow$ of eight held-out sessions
+below 0.5. The four sessions added in round 2 are held out at a
+stratified $\NBehEightNewSAuc$, close to their chance level. The face and
+pose delta over betting on the eight sessions is $\NFPEightDelta$ (CI
+$\NFPEightCI$): no positive transfer, and no confirmed inversion.
+
+\subsection{No Analysis Choice Rescues the Features}
+\label{sec:sensitivity}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/sensitivity_forest.pdf}
+\caption{No analysis choice rescues the features (round 1, LOSO,
+\texttt{is\_weak}). $\Delta$AUC over the betting baseline with
+hand-grouped 95\% CIs; both models of each pair share the penalty. L1 at
+$C=0.05$ removes every feature from both models and is omitted.}
+\label{fig:forest}
+\end{figure}
+
+A negative delta invites the objection that the estimator, not the
+signal, is at fault: ten added dimensions can hurt a small model even when
+they carry information. Figure~\ref{fig:forest} shows that no variant of
+the face and pose model turns the delta positive. Stronger L2 shrinkage
+leaves it negative ($C=0.1$: $\NArmLtwoADelta$; $C=0.01$:
+$\NArmLtwoBDelta$). Under L1 the delta is $\NArmLoneADelta$ at $C=0.5$ and
+$\NArmLoneBDelta$ (CI $\NArmLoneBCI$) at $C=0.1$, where the penalty also
+strips the betting features (baseline AUC $\NArmLoneBBase$, stratified
+$\NArmLoneBSBase$), so the delta shrinks toward zero by construction; its
+stratified value is $\NArmLoneBSDelta$ $\NArmLoneBSCI$.
+Restricted to the primary player's sessions (one identity,
+$n=\NArmPersonN$), the delta is $\NArmPersonDelta$ $\NArmPersonCI$, so
+idiosyncrasy across people does not explain the failure. Re-standardizing
+features per player-session, which removes session-level offsets induced
+by camera geometry, moves the behavior-only AUC from $\NBehOneAuc$ to
+$\NBehOnePSZ$ and the delta to $\NArmPSZDelta$ $\NArmPSZCI$: session offsets
+are a real confound channel, and not the whole story. The six event
+detectors, a secondary arm, give $\NArmEventsDelta$ $\NArmEventsCI$, a
+null; the union of all behavioral features gives $\NArmAllDelta$
+$\NArmAllCI$.
+
+\subsection{Within-Session Signal, Recalibrated}
+\label{sec:within}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/per_session.pdf}
+\caption{Behavior-only AUC inside each session, from within-session
+cross-validation (preregistered split) and from a model trained on the
+other seven sessions. Labels give covered \texttt{is\_weak} positives /
+covered decisions; with as few as $\NPosMin$ positives, per-session values
+are noisy.}
+\label{fig:persession}
+\end{figure}
+
+The second preregistration fixed a within-session test on all eight
+sessions: pooled within-session behavior-only AUC, resolved when its
+bootstrap CI excludes 0.5 in either direction. The test returned
+$\NWEightAuc$ (CI $\NWEightAucCI$, $n=\NWEightN$), meeting the criterion,
+and the earlier preprint concluded that tells exist within a session.
+Section~\ref{sec:chance} shows why that criterion is not a test against
+chance: under this scheme a featureless model already scores
+$\NInterceptWithin$. Calibrated, the evidence is weak
+(Figure~\ref{fig:chance}):
+
+\begin{itemize}
+\item On the preregistered fold assignment, the observed $\NWEightAuc$
+lies above its permutation null (mean $\NWEightNullMean$,
+$p\NWEightPTwo$, $\NWEightNPerm$ draws).
+\item The fold assignment is arbitrary, and individual assignments vary
+widely. Averaged over $\NNSeeds$ random hand-to-fold assignments, the
+statistic is $\NWSeedMean$ (individual assignments $\NWSeedLo$ to
+$\NWSeedHi$) against a null mean of $\NWSeedNullMean$ ($p\NWSeedPTwo$,
+$\NWSeedNPerm$ draws).
+\item Counting only pairs of decisions from the same session, which is
+what a within-session claim is about, the preregistered split gives
+$\NWEightSAuc$ (null mean $\NWEightSNullMean$, $p\NWEightSPTwo$) and the
+assignment average $\NWSeedSMean$ (null mean $\NWSeedSNullMean$,
+$p\NWSeedSPTwo$).
+\end{itemize}
+
+The excess over calibrated chance is similar on both metrics (about
+$\NWEightExcess$ pooled and $\NWEightSExcess$ stratified on the registered
+split), but it is significant only for the registered split under the
+pooled metric. Per-session values range from $\NWEightMin$ to
+$\NWEightMax$ (Figure~\ref{fig:persession}); with $\NPosMin$ to $\NPosMax$
+positives per session, a permutation test does not distinguish that
+spread from sampling noise. The best value comes from the
+\NWEightBestSession{} session, in which the primary player wore no
+sunglasses, but the other bare-faced session (Dec 2025, five positives)
+scores lowest, so the occlusion account remains a hypothesis. We
+therefore downgrade the earlier preprint's claim from resolved to weak: these data
+leave room for a small within-session association between behavior and
+hand strength, and do not establish one.
+
+\textbf{Are associations session-specific?} The earlier preprint read
+Table~\ref{tab:signs}, in which no feature keeps its fitted sign across the
+four round 1 sessions, as evidence that behavior-strength associations
+flip from night to night. With $\NRonePosMin$ to $\NRonePosMax$ positives
+per session such sign patterns are expected from noise: under the
+permutation null, zero consistent features occur with probability
+$\NSignNullPZero$. A likelihood-ratio test of session-by-feature
+interactions gives $\chi^2_{\NSignLRTdf}=\NSignLRT$ (asymptotic
+$p=\NSignLRTp$; calibrated by permutation, $p=\NSignLRTpPerm$), so
+heterogeneity across sessions is not established either.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Fitted signs of a behavior-only logistic model per round 1
+session (\texttt{is\_weak}, standardized features). No feature keeps its
+sign across all four sessions, a pattern that pure noise produces with
+probability $\NSignNullPZero$ here.}
+\label{tab:signs}
+\begin{tabular}{lcccc}
+\toprule
+Feature & Feb & Apr & Jul (a) & Jul (b) \\
+\midrule
+\NSignRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{A Learned Representation Does Not Change the Answer}
+\label{sec:dino}
+
+The preregistered frozen DINOv2 probe adds $\NDinoDelta$ over the betting
+baseline out of session (CI $\NDinoCI$, $n=\NDinoN$ embedding-covered
+decisions; session-stratified $\NDinoSDelta$, CI $\NDinoSCI$): a null that
+extends the conclusion from hand-crafted features to a standard learned
+representation, though its interval does not exclude effects of about
+$+0.1$. The preregistered secondary tests agree. For continuous equity the
+probe changes out-of-session Spearman correlation by $\NDinoRhoDelta$ (CI
+$\NDinoRhoCI$), a result the earlier preprint omitted. Alone, the probe transfers
+at $\NDinoProbeAuc$ against a null mean of $\NDinoProbeNullMean$
+($p\NDinoProbePTwo$), an excess of $\NDinoProbeExcess$ that is similar in
+size to the within-session behavioral excess above and likewise not
+significant. Within sessions the probe scores $\NDinoWithinAuc$ (CI
+$\NDinoWithinAucCI$). The earlier preprint read that as below chance and as a lesson
+about representation capacity; its permutation null has mean
+$\NDinoWithinNullMean$ ($p\NDinoWithinPTwo$), so the value is consistent
+with no signal and we withdraw that reading.
+
+\subsection{Decision Timing and Continuous Targets}
+
+\textbf{Timing at full power.} Time to act needs no camera, so it is
+available for all $\NTimeWN$ labeled round 1 decisions. Added to the
+betting baseline it changes \texttt{is\_weak} AUC by $\NTimeWDelta$ (CI
+$\NTimeWCI$) and \texttt{is\_bluff} by $\NTimeBDelta$ (CI $\NTimeBCI$,
+$n=\NTimeBN$ aggressive decisions): tank duration, the most cited tell, is
+bounded below one hundredth of AUC here. \textbf{Continuous equity.}
+Regressing equity directly (ridge, out-of-session Spearman correlation)
+uses the full label. The face and pose degradation replicates
+($\Delta\rho=\NRhoFPDelta$, CI $\NRhoFPCI$; averaging per-session
+Spearman correlations of the same predictions, weighted by session size,
+$\NRhoFPWDelta$, CI $\NRhoFPWCI$), while timing yields a resolvable
+positive effect of negligible size ($\Delta\rho=\NRhoTimeDelta$, CI
+$\NRhoTimeCI$, $n=\NRhoTimeN$). The latter mainly shows that the
+evaluation resolves genuinely small effects when the sample allows.
+Betting features themselves transfer: on all labeled round 1 decisions
+their AUC is $\NBetWithin$ within sessions and $\NBetLoso$ across them.
+
+\subsection{Summary of Claims}
+
+Table~\ref{tab:ledger} lists every claim with its status under the
+preregistrations and its value here. The preregistrations named
+primary and secondary tests; analyses named in neither are exploratory.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Claims ledger. Status gives the preregistration (1: iteration 4;
+2A/2B: round 2 experiments) and whether the test was primary or
+secondary there. Earlier preprint is the value reported in \cite{choi2026v1}; This paper is the
+recomputed estimate with session-stratified (strat.) values and two-sided
+permutation $p$-values where they bear on the claim.}
+\label{tab:ledger}
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{1.7cm}>{\raggedright\arraybackslash}p{3.5cm}>{\raggedright\arraybackslash}p{6.7cm}}
+\toprule
+Claim & Status & Earlier preprint & This paper \\
+\midrule
+Face + pose add to betting out of session & Primary, prereg 1 & $-0.075$ $[-0.134,-0.020]$: failed & $\NPrimDelta$ $\NPrimCI$; strat.\ $\NPrimSDelta$ $\NPrimSCI$. Unchanged. \\
+DINOv2 probe adds to betting out of session & Primary, prereg 2A & $+0.012$ $[-0.079,+0.103]$: null & $\NDinoDelta$ $\NDinoCI$; strat.\ $\NDinoSDelta$. Unchanged. \\
+Behavior predicts strength within session & Primary, prereg 2B & $0.587$ $[0.515,0.655]$: resolved positive & Criterion not a test against chance. Calibrated $p\NWEightPTwo$ on the registered split, $p\NWSeedPTwo$ averaged over splits; strat.\ $p\NWEightSPTwo$ and $p\NWSeedSPTwo$. Weak. \\
+DINOv2 probe, continuous equity & Secondary, prereg 2A & Not reported & $\Delta\rho=\NDinoRhoDelta$ $\NDinoRhoCI$. Null. \\
+DINOv2 probe within session & Secondary, prereg 2A & $0.398$, below chance; capacity lesson & Null mean $\NDinoWithinNullMean$, $p\NDinoWithinPTwo$. Reading withdrawn. \\
+Behavior-only transfer below chance, 8 sessions & Secondary, prereg 2B & $0.430$ $[0.358,0.502]$: at or below chance & $\NBehEightAuc$, null mean $\NBehEightNullMean$, $p\NBehEightPTwo$. Not significant. \\
+Behavior-only transfer below chance, round 1 & Exploratory & $0.349$, $p=0.018$ & $\NBehOneAuc$, $p\NBehOnePTwo$; strat.\ $\NBehOneSAuc$, $p\NBehOneSPTwo$. Holds in round 1, not confirmed on 8 sessions. \\
+Identity artifact inflates the delta & Exploratory & $+0.044 \rightarrow +0.096 \rightarrow +0.009$ & $\NArcADelta \rightarrow \NArcBDelta \rightarrow \NArcCDelta$; strat.\ $\NArcASDelta \rightarrow \NArcBSDelta \rightarrow \NArcCSDelta$. Holds, smaller. \\
+Regularization does not help; L1 worst & Exploratory & L2 $C{=}0.01$: $-0.115$; L1: $-0.154$ & Shared penalties: L2 $\NArmLtwoBDelta$, L1 $\NArmLoneBDelta$. No arm positive; L1 not worst. \\
+Signs flip across sessions & Exploratory & No feature keeps its sign & Expected under noise ($\NSignNullPZero$); interaction test $p=\NSignLRTpPerm$. Withdrawn as evidence. \\
+Timing bounded & Exploratory & $+0.004$ $[-0.002,+0.010]$ & $\NTimeWDelta$ $\NTimeWCI$. Holds. \\
+Betting baseline shifts across sessions & Exploratory & $0.75$ within vs $0.549$ across (covered) & Covered: $\NPrimBase$ across. All labeled: $\NBetWithin$ within vs $\NBetLoso$ across. Withdrawn. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Discussion}
+
+Three readings deserve separation. The narrow reading is engineering:
+with window-level summaries of MediaPipe streams or frozen DINOv2
+embeddings, a linear probe, eight sessions, and camera-limited coverage,
+out-of-session behavioral signal is not extractable, and the attempt
+costs accuracy. The statistical reading is that effects of the size the
+literature supports, a few hundredths of AUC, need far more covered
+decisions than $\NTotHours$ hours of broadcast yields, and that any study in this
+regime reporting a large behavioral effect should first be audited for
+identity contamination and for the chance level of its metric. The
+substantive reading is that whatever a model learns about this player's
+behavior on some nights does not help on others, which is what one
+expects if a skilled player's surface behavior is dominated by context,
+table dynamics, and deliberate variation rather than stable leakage.
+Neither a stable within-session tell nor a systematic reversal across
+nights is established; both remain open at the sample sizes broadcast
+coverage allows.
+
+Both artifacts in this paper share a shape. Each produced a
+positive-looking result with a confidence interval excluding the null
+value, each was invisible to that interval, and each was caught by
+an audit aimed at the measurement rather than the model: a frame-level
+check of whose face was measured, and a permutation check of what chance
+means for the metric. Our earlier preprint caught the first and missed the second.
+The order of operations we recommend is: verify identity, calibrate
+chance against the identical pipeline, preregister, and only then believe
+an effect.
+
+\section{Limitations}
+
+One primary player carries $\NPrimaryShare$\% of covered decisions, so
+the conclusions are about one player on one show; sunglasses make his eye
+features noise in most sessions. Coverage is bound by broadcast camera
+direction. Card-reading errors survive at a low rate (rank confusions on
+small sprites) and add label noise; the error rate has not been audited
+against hand transcription, and residual attribution error after the
+protocol has not been measured on a labeled sample. The betting baseline
+is deliberately simple; a stronger one would shrink headroom for
+behavior. Bootstrap intervals resample hands over fixed out-of-fold
+predictions and so omit training variance and session-level variance,
+and the permutation nulls are conditional on the observed sessions; with
+four to eight sessions, inference about new sessions is weak. Our features are window-level summaries; sequence models over
+raw streams remain untested and face the same coverage and identity
+constraints with more capacity to overfit them.
+
+\section{Conclusion}
+
+We built an end-to-end pipeline from broadcast poker video to labeled
+decision-level behavioral data and asked whether nonverbal behavior adds
+predictive power over betting action for hand strength. Under a
+preregistered test it subtracts out of session, and no variant we tried,
+including a frozen DINOv2 representation, adds anything. Along the way we
+showed two ways the opposite conclusion is manufactured: a misattributed
+face in a reference library, and a pooled metric whose chance level is
+not 0.5. The second caught our own preregistered within-session result,
+which passes a calibrated test only on its registered fold assignment and
+which we therefore report as weak rather than resolved.
+
+\section{Ethics, Data, and Reproducibility}
+
+All footage is publicly broadcast with player consent to the stream's
+hole-card exposure. Consent to broadcast is not consent to behavioral
+analysis, so we limit what we do with it: the analysis is post hoc, the
+text does not name the primary player (he is identifiable in the
+broadcast graphics of Figure~\ref{fig:demo} and in the public footage),
+and no footage is redistributed beyond that single annotated frame,
+reproduced to illustrate the system. The pipeline computes face representations for
+identity attribution and the DINOv2 arm; none are released. We deposit
+pseudonymized derived tables (betting features, labels, window-level
+behavioral summaries, and the archived tables behind Figure~\ref{fig:arc})
+with this paper, with broadcast screen names replaced by pseudonyms.
+Hand identifiers and timestamps are kept so that every row can be checked
+against the public broadcast, and the code repository's seat maps and
+preregistrations refer to players by their broadcast screen names, so the
+pseudonyms keep names out of the data tables but are not a privacy
+guarantee. The system is not built for, and
+must not be used for, real-time play; its negative result also argues
+against such use. Code, seat maps, audit tooling, the frozen
+preregistrations with their logged results and post-publication audit
+notes, and \texttt{pokertell paper-numbers}, which regenerates every
+number and figure in this paper from the derived tables, are at
+\url{https://github.com/minuuva/compvis-in-poker}. The development history, including the
+artifact's discovery and the commit times cited in
+Section~\ref{sec:prereg}, is preserved in the commit log of the original
+repository, \url{https://github.com/minuuva/poker-computer-vision}, which also holds the
+earlier preprint's code.
+
+\appendices
+\section{Differences from the Earlier Preprint}
+\label{sec:changes}
+
+This paper supersedes our earlier preprint on these data (Zenodo, July
+29, 2026 \cite{choi2026v1}), which had a different title. It follows an
+audit that recomputed every number from committed code, and an
+independent review. Every substantive difference follows.
+
+\textbf{Corrected or withdrawn claims.} (a) The within-session result was
+reported as resolved by a bootstrap CI excluding 0.5; chance under that
+scheme is not 0.5. Calibrated against permutation nulls (two-sided, as
+the preregistered ``either direction'' criterion requires), it passes on
+the registered fold assignment ($p\NWEightPTwo$) but not averaged over
+assignments ($p\NWSeedPTwo$) or on the session-stratified metric
+($p\NWEightSPTwo$). The claim is downgraded from resolved to weak, and
+the ``tells exist within a session and do not transfer'' framing is
+withdrawn (Section~\ref{sec:within}). (b) The earlier preprint presented the
+below-chance cross-session AUC as ``an inversion, not noise.'' It holds
+in round 1, where it was found exploratorily, but the preregistered
+eight-session rerun does not confirm it ($p\NBehEightPTwo$). (c) The
+regularization arms paired a penalized full model with the unpenalized
+baseline, so shrinkage of the betting features was charged to behavior
+(earlier values $\NVoneLtwoB$ for L2 $C=0.01$ and $\NVoneLoneB$ for L1 $C=0.1$
+reproduce exactly under that pairing). With shared penalties, and L1
+fitted with an unpenalized intercept, no arm is positive and L1 is not
+the worst. (d) The sign table is consistent with noise and no longer
+supports session-specific signs. (e) The DINOv2 within-session value is
+consistent with its permutation null; the capacity reading is withdrawn.
+(f) The claim that the betting baseline scores 0.75 within session did
+not reproduce and is removed. (g) The power statement was observed power
+and is removed. (h) The earlier preprint did not say that the enrollment fix
+preceding the preregistered test had already collapsed the
+development-session estimate, or that two of the four test sessions were
+the development sessions (Section~\ref{sec:prereg}). (i) The earlier preprint listed
+timing among the betting-baseline features; it was never one.
+
+\textbf{Recomputed values.} Session-stratified AUC and two-sided
+permutation nulls are added throughout. The earlier preprint's cross-session
+permutation test used 500 draws of a different hand-level shuffle (null
+mean 0.476) and the $k/n$ estimator ($p=0.018$); the size-matched shuffle
+with $\NBehOneNPerm$ draws and the add-one estimator gives
+$p\NBehOnePTwo$. Recomputation from the archived tables moves the
+artifact peak from $+0.096$ to $\NArcBDelta$ and the cleaned stage from
+$+0.009$ to $\NArcCDelta$ (decision tables were regenerated after those
+runs; the earlier preprint also mislabeled these estimates in-sample, though they are
+cross-session over two sessions). Other values move slightly: timing for
+\texttt{is\_weak} from $+0.004$ to $\NTimeWDelta$ and for
+\texttt{is\_bluff} from $-0.000$ $[-0.005,+0.004]$ to $\NTimeBDelta$
+$\NTimeBCI$; the DINOv2 delta from $+0.012$ to $\NDinoDelta$ and the probe
+alone from 0.545 to $\NDinoProbeAuc$; the event-detector arm from $+0.011$
+to $\NArmEventsDelta$; the player-session arm from $-0.056$ to
+$\NArmPSZDelta$; and the continuous face and pose $\Delta\rho$ from
+$-0.099$ to $\NRhoFPDelta$. Total footage is $\NTotHours$ hours (the earlier preprint
+summed rounded per-session values to 46.6), and the face-coverage range
+covers all eight sessions ($\NFaceCovMin$ to $\NFaceCovMax$ percent;
+the earlier preprint gave the round 1 range).
+
+\textbf{Additions.} The preregistered DINOv2 continuous-equity test that
+the earlier preprint omitted; an L1 arm at $C=0.5$; Section~\ref{sec:chance}; the
+claims ledger; related work on automated poker tells, the broadcast tool
+and its developer's later report, deception-cue meta-analyses, and
+evaluation methodology; a corrected description of the broadcast tool,
+which was prototyped on one cash-game player and applied per player to
+WSOP footage; a public deposit of pseudonymized derived tables
+(the earlier preprint stated that derived features were published, but they were
+not); and a new code repository, with the earlier code and commit
+history kept at the original address.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
